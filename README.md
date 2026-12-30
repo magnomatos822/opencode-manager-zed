@@ -67,6 +67,25 @@ Qualquer outra mensagem é repassada normalmente ao OpenCode.
    (`zed: install dev extension` no Command Palette).
 4. Abra o Agent Panel e selecione **OpenCode Manager**.
 
+### Instalação manual (Zed Windows + projeto em WSL2)
+
+O comando `zed: install dev extension` falha quando a pasta da extensão está dentro do WSL
+(o Zed tenta criar um *junction* NTFS para `\\wsl.localhost\...`, o que o Windows não permite).
+Alternativa que funciona: **copie a extensão para o diretório `extensions/installed/` do Zed** —
+o Zed indexa `extension.toml` dali na inicialização, sem junction:
+
+```powershell
+# No PowerShell do Windows:
+$src = "\\wsl.localhost\Ubuntu-24.04\home\magno\bull\extensions\zed\opencode"
+$dst = "$env:LOCALAPPDATA\Zed\extensions\installed\opencode-manager"
+New-Item -ItemType Directory -Force $dst | Out-Null
+Copy-Item "$src\extension.toml" $dst
+Copy-Item "$src\icons" $dst -Recurse -Force
+```
+
+Reinicie o Zed e a extensão aparece na página de Extensions. O binário do proxy é baixado
+sozinho do GitHub Release da plataforma em uso (com verificação de sha256).
+
 ### Descoberta do binário do OpenCode
 
 O proxy procura, nesta ordem: `OPENCODE_MANAGER_BIN` → `~/.opencode/bin/opencode` → `opencode` no `PATH`.

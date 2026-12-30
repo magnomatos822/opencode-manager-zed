@@ -42,6 +42,10 @@ struct PendingSession {
     is_new: bool,
 }
 
+/// Quanto tempo esperamos a notificação nativa `available_commands_update` do
+/// opencode antes de anunciar nossos comandos sozinhos (evita o menu "/" piscar).
+const COMMAND_ANNOUNCE_DELAY: std::time::Duration = std::time::Duration::from_millis(750);
+
 /// Sessão pronta: resposta de `session/new`|`session/load` repassada ao Zed.
 struct SessionReady {
     session_id: String,
@@ -259,10 +263,12 @@ fn process_from_agent(
 }
 
 /// Anuncia os comandos internos e, em threads novas, envia o card de resumo.
-/// Se o opencode já anunciou seus comandos nativos para a sessão (eles passam
-/// pelo `process_from_agent`, que já insere os nossos na lista), não repetimos
-/// o anúncio — evitando sobrescrever a lista nativa no Zed.
+/// O anúncio espera um instante: se o opencode anunciar seus comandos nativos
+/// nesse meio-tempo (o normal), a notificação nativa — que o `process_from_agent`
+/// já mescla com os nossos — chega primeiro e nós não enviamos nada, evitando
+/// o menu "/" piscar (lista de 3 → 73 itens ao abrir a thread).
 async fn announce_session(ready: SessionReady, state: Arc<Mutex<State>>) {
+    tokio::time::sleep(COMMAND_ANNOUNCE_DELAY).await;
     if !state
         .lock()
         .unwrap()

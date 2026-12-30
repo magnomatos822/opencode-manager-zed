@@ -66,12 +66,14 @@ pub fn command_kind(text: &str) -> Option<CommandKind> {
     }
 }
 
-/// Argumento de `/usage`: número de dias, "all"/"tudo" (None), vazio/inválido = 7.
+/// Argumento de `/usage`: número de dias, `hoje`/`today`/0 (0 dias = hoje),
+/// `all`/`tudo` (None), vazio = 7; inválido cai no padrão de 7.
 fn parse_days(arg: Option<&str>) -> Option<u32> {
-    match arg.map(str::to_lowercase) {
+    match arg.map(|a| a.trim().to_lowercase()) {
         None => Some(7),
         Some(v) if v == "all" || v == "tudo" => None,
-        Some(v) => v.parse().ok().filter(|&d| d > 0).or(Some(7)),
+        Some(v) if v == "hoje" || v == "today" => Some(0),
+        Some(v) => v.parse().ok().filter(|&d| d <= 90).or(Some(7)),
     }
 }
 
@@ -164,6 +166,11 @@ mod tests {
         assert!(matches!(command_kind("/usage tudo"), Some(CommandKind::Usage(None))));
         // inválido cai no padrão de 7 dias
         assert!(matches!(command_kind("/usage abc"), Some(CommandKind::Usage(Some(7)))));
+        // 0 e "hoje"/"today" = hoje; valores excessivos também caem no padrão
+        assert!(matches!(command_kind("/usage 0"), Some(CommandKind::Usage(Some(0)))));
+        assert!(matches!(command_kind("/usage hoje"), Some(CommandKind::Usage(Some(0)))));
+        assert!(matches!(command_kind("/usage today"), Some(CommandKind::Usage(Some(0)))));
+        assert!(matches!(command_kind("/usage 99999"), Some(CommandKind::Usage(Some(7)))));
     }
 
     #[test]

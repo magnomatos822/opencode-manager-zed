@@ -14,6 +14,20 @@ pub struct Stats {
     pub cache_read: i64,
     pub cost: f64,
     pub models: Vec<ModelUsage>,
+    /// Dias com atividade no período (steps por dia).
+    pub activity: Vec<ActivityDay>,
+    /// Quantidade de dias ativos no período.
+    pub active_days: i64,
+    /// Sequência atual de dias ativos (streak).
+    pub streak: i64,
+}
+
+/// Um dia de atividade (`activity` do `opencode stats --json`).
+pub struct ActivityDay {
+    /// Data ISO (`2026-12-30`).
+    #[allow(dead_code)] // mantida para uso futuro (eixo com datas no card)
+    pub date: String,
+    pub steps: i64,
 }
 
 pub struct ModelUsage {
@@ -61,9 +75,10 @@ pub fn run_cli(args: &[&str], cwd: &std::path::Path) -> Result<String> {
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
-/// Busca as estatísticas (últimos N dias; 0 = hoje; None = tudo).
+/// Busca as estatísticas (últimos N dias; 0 = hoje; None = tudo),
+/// sempre no escopo do projeto atual (o diretório onde o CLI roda).
 pub fn fetch_stats(days: Option<u32>, cwd: &std::path::Path) -> Result<Stats> {
-    let mut args: Vec<&str> = vec!["stats", "--json", "--models"];
+    let mut args: Vec<&str> = vec!["stats", "--json", "--models", "--project", "."];
     let day_arg;
     if let Some(d) = days {
         day_arg = format!("--days={}", d);
@@ -91,7 +106,7 @@ pub fn fetch_sessions(cwd: &std::path::Path, max: u32) -> Result<Vec<SessionInfo
                 title: it
                     .get("title")
                     .and_then(|v| v.as_str())
-                    .unwrap_or("(sem título)")
+                    .unwrap_or("")
                     .into(),
                 directory: it
                     .get("directory")
@@ -145,6 +160,22 @@ fn parse_stats(v: &serde_json::Value) -> Stats {
             });
         }
     }
+    let activity = v
+        .get("activity")
+        .and_then(|a| a.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|d| {
+                    let date = d.get("date").and_then(|v| v.as_str())?;
+                    let steps = d.get("steps").and_then(|v| v.as_i64()).unwrap_or(0);
+                    Some(ActivityDay {
+                        date: date.into(),
+                        steps,
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
     Stats {
         sessions: v.get("sessions").and_then(|v| v.as_i64()).unwrap_or(0),
         prompts: v.get("prompts").and_then(|v| v.as_i64()).unwrap_or(0),
@@ -167,6 +198,9 @@ fn parse_stats(v: &serde_json::Value) -> Stats {
             .unwrap_or(0),
         cost: v.get("cost").and_then(|v| v.as_f64()).unwrap_or(0.0),
         models,
+        active_days: v.get("activeDays").and_then(|v| v.as_i64()).unwrap_or(0),
+        streak: v.get("streak").and_then(|v| v.as_i64()).unwrap_or(0),
+        activity,
     }
 }
 
@@ -181,6 +215,11 @@ mod tests {
             "tokens": {"input": 100, "output": 20, "reasoning": 5,
                        "cache": {"read": 400, "write": 0}},
             "cost": 1.5,
+            "activeDays": 2, "streak": 2,
+            "activity": [
+                {"date": "2026-12-29", "steps": 5},
+                {"date": "2026-12-30", "steps": 5}
+            ],
             "models": [{
                 "model": {"id": "glm", "providerID": "coreai", "variant": "high"},
                 "steps": 10,
@@ -195,6 +234,26 @@ mod tests {
         assert_eq!(s.models.len(), 1);
         assert_eq!(s.models[0].model, "glm");
         assert_eq!(s.models[0].variant.as_deref(), Some("high"));
+        assert_eq!(s.active_days, 2);
+        assert_eq!(s.streak, 2);
+        assert_eq!(s.activity.len(), 2);
+        assert_eq!(s.activity[1].date, "2026-12-30");
+        assert_eq!(s.activity[1].steps, 5);
+    }
+
+    #[test]
+    fn parse_stats_sem_activity() {
+        // Instalações/versões sem os campos de atividade: não pode quebrar.
+        let v: serde_json::Value = serde_json::json!({
+            "sessions": 1, "prompts": 1, "steps": 1,
+            "tokens": {"input": 1, "output": 1, "reasoning": 0,
+                       "cache": {"read": 0, "write": 0}},
+            "cost": 0.0, "models": []
+        });
+        let s = parse_stats(&v);
+        assert!(s.activity.is_empty());
+        assert_eq!(s.active_days, 0);
+        assert_eq!(s.streak, 0);
     }
 
     #[test]

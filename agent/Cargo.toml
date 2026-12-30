@@ -1,3 +1,6 @@
+# Proxy ACP do OpenCode — binário distribuído pela extensão Zed.
+# Este crate NÃO é uma extensão Rust do Zed (não usa zed_extension_api);
+# é o agent server que a extensão empacota e executa.
 [package]
 name = "opencode-manager"
 version = "0.1.0"

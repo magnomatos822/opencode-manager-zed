@@ -1,5 +1,6 @@
 # Rust
 /target/
+**/target/
 **/*.rs.bk
 
 # Pacotes de distribuição locais (binários empacotados p/ o http.server de dev)
@@ -8,6 +9,9 @@
 *.zip
 # exceto o ícone/versionamento da própria extensão
 !icons/*.svg
+
+# Artifacts de build em qualquer nível (agent/target etc.)
+**/target/
 
 # Arquivos do editor
 .idea/

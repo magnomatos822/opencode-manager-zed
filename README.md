@@ -35,26 +35,31 @@ Qualquer outra mensagem é repassada normalmente ao OpenCode.
 ```
 ├── extension.toml        # manifest do Agent Server (targets por plataforma)
 ├── icons/opencode.svg    # ícone
-└── src/
-    ├── main.rs           # proxy stdio: repassa ACP e intercepta comandos
-    ├── acp.rs            # helpers de mensagens ACP v1
-    ├── commands.rs       # reconhecimento dos comandos internos
-    ├── discover.rs       # localização do binário opencode
-    ├── opencode.rs       # chamadas ao CLI (stats/session) + parsing
-    ├── report.rs         # relatórios em Markdown
-    └── tokens.rs         # formatação de números
+└── agent/                # crate Rust do proxy (compilado separadamente)
+    ├── Cargo.toml
+    └── src/
+        ├── main.rs       # proxy stdio: repassa ACP e intercepta comandos
+        ├── acp.rs        # helpers de mensagens ACP v1
+        ├── commands.rs   # reconhecimento dos comandos internos
+        ├── discover.rs   # localização do binário opencode
+        ├── opencode.rs   # chamadas ao CLI (stats/session) + parsing
+        ├── report.rs     # relatórios em Markdown
+        └── tokens.rs     # formatação de números
 ```
+
+> O `Cargo.toml` fica dentro de `agent/` de propósito: se estivesse na raiz, o Zed tentaria
+> compilar a pasta como uma extensão Rust (`zed_extension_api`) e falharia.
 
 ## Desenvolvimento
 
 1. Build do proxy:
    ```bash
-   cargo build --release
+   cd agent && cargo build --release
    ```
 2. Empacote o binário e sirva localmente (o `extension.toml` de dev aponta para
    `http://localhost:8765`):
    ```bash
-   mkdir -p dist && cp target/release/opencode-manager dist/
+   mkdir -p dist && cp agent/target/release/opencode-manager dist/
    tar -czf dist/opencode-manager-linux-x64.tar.gz -C dist opencode-manager
    cd dist && python3 -m http.server 8765
    ```

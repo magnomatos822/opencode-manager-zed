@@ -1,5 +1,4 @@
-# Rust
-/target/
+# Rust — artefatos de build em qualquer nível (/, /agent/target etc.)
 **/target/
 **/*.rs.bk
 
@@ -7,11 +6,6 @@
 /dist/
 *.tar.gz
 *.zip
-# exceto o ícone/versionamento da própria extensão
-!icons/*.svg
-
-# Artifacts de build em qualquer nível (agent/target etc.)
-**/target/
 
 # Arquivos do editor
 .idea/

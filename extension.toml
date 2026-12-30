@@ -11,26 +11,31 @@ name = "OpenCode Manager"
 icon = "./icons/opencode.svg"
 
 [agent_servers.opencode-manager.targets.linux-x86_64]
-archive = "http://localhost:8765/opencode-manager-linux-x64.tar.gz"
+archive = "https://github.com/magnomatos822/opencode-manager-zed/releases/download/v0.1.0/opencode-manager-linux-x64.tar.gz"
+sha256 = "ee6145fd10ccc81ac729827d44d0e700dd4caf3c602e87d3f30f075530846076"
 cmd = "./opencode-manager"
 args = []
 
 [agent_servers.opencode-manager.targets.linux-aarch64]
-archive = "http://localhost:8765/opencode-manager-linux-arm64.tar.gz"
+archive = "https://github.com/magnomatos822/opencode-manager-zed/releases/download/v0.1.0/opencode-manager-linux-arm64.tar.gz"
+sha256 = "a6873e1cf8c71e2c4d81d61504c10c6d100379852d27b836bd165109bd32fc7b"
 cmd = "./opencode-manager"
 args = []
 
 [agent_servers.opencode-manager.targets.darwin-aarch64]
-archive = "http://localhost:8765/opencode-manager-darwin-arm64.tar.gz"
+archive = "https://github.com/magnomatos822/opencode-manager-zed/releases/download/v0.1.0/opencode-manager-darwin-arm64.tar.gz"
+sha256 = "d89a06e0d05e66e61863611ecdbfec2da37f3ab8fe317d9307d667d98c0d29ef"
 cmd = "./opencode-manager"
 args = []
 
 [agent_servers.opencode-manager.targets.darwin-x86_64]
-archive = "http://localhost:8765/opencode-manager-darwin-x64.tar.gz"
+archive = "https://github.com/magnomatos822/opencode-manager-zed/releases/download/v0.1.0/opencode-manager-darwin-x64.tar.gz"
+sha256 = "d70df77bff7268aa6133d4a2ff480ce193670060d1bfe72a2771ae67d1e22515"
 cmd = "./opencode-manager"
 args = []
 
 [agent_servers.opencode-manager.targets.windows-x86_64]
-archive = "http://localhost:8765/opencode-manager-windows-x64.zip"
+archive = "https://github.com/magnomatos822/opencode-manager-zed/releases/download/v0.1.0/opencode-manager-windows-x64.zip"
+sha256 = "d3d5652089cecd8bd563b12ea72259fc40b5b18aa863de252b459d004f31bf12"
 cmd = "./opencode-manager.exe"
 args = []

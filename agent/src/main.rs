@@ -88,8 +88,15 @@ async fn async_main() -> anyhow::Result<()> {
                 Ok(0) | Err(_) => break,
                 Ok(_) => {}
             }
-            if buf.last() != Some(&b'\n') {
-                buf.push(b'\n');
+            // Linha vazia do filho (ex.: "\n\n") não é JSON-RPC: se repassada,
+            // o cliente interpreta como "Parse error" e o ACP degrada.
+            if buf.iter().all(|&b| b == b'\n' || b == b'\r') {
+                continue;
+            }
+            // Normaliza o terminador: o write_stdout adiciona o '\n'; sem isso,
+            // um buffer que já termina em '\n' gera "\n\n" (linha vazia) no cliente.
+            while buf.last() == Some(&b'\n') || buf.last() == Some(&b'\r') {
+                buf.pop();
             }
             let mut out = buf.clone();
             let mut ready = None;
@@ -123,8 +130,10 @@ async fn async_main() -> anyhow::Result<()> {
         if n == 0 {
             break; // stdin fechou: encerra o subprocesso via kill_on_drop
         }
-        if buf.last() != Some(&b'\n') {
-            buf.push(b'\n');
+        // Linha vazia do cliente (ex.: "\r\n") não é JSON-RPC: descarta em vez
+        // de repassar lixo ao opencode.
+        if buf.iter().all(|&b| b == b'\n' || b == b'\r') {
+            continue;
         }
         if let Ok(msg) = serde_json::from_slice::<serde_json::Value>(&buf) {
             track_session_setup(&msg, &state);
@@ -147,6 +156,13 @@ async fn async_main() -> anyhow::Result<()> {
                 }
             }
         }
+
+        // Normaliza o terminador: o filho espera uma linha '\n' exata; sem isso
+        // um buffer que já termina em '\n' geraria linhas vazias intercaladas.
+        while buf.last() == Some(&b'\n') || buf.last() == Some(&b'\r') {
+            buf.pop();
+        }
+        buf.push(b'\n');
 
         child_in.write_all(&buf).await?;
         child_in.flush().await?;

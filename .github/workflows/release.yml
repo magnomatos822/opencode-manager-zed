@@ -1,0 +1,149 @@
+name: Release
+
+# Disparado por tag de release (v*). Compila o proxy para as 5 plataformas
+# suportadas pelo extension.toml, publica o GitHub Release com os artefatos
+# e atualiza os `archive`/`sha256` do extension.toml num commit de release.
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+env:
+  BIN: opencode-manager
+
+jobs:
+  build:
+    name: build ${{ matrix.target }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-gnu
+            os: ubuntu-latest
+            artifact: opencode-manager-linux-x64.tar.gz
+          - target: aarch64-unknown-linux-gnu
+            os: ubuntu-latest
+            artifact: opencode-manager-linux-arm64.tar.gz
+          - target: aarch64-apple-darwin
+            os: macos-latest
+            artifact: opencode-manager-darwin-arm64.tar.gz
+          - target: x86_64-apple-darwin
+            os: macos-latest
+            artifact: opencode-manager-darwin-x64.tar.gz
+          - target: x86_64-pc-windows-msvc
+            os: windows-latest
+            artifact: opencode-manager-windows-x64.zip
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      # Cross-compile para linux-aarch64 a partir do runner ubuntu (x86_64)
+      - name: Install cross toolchain (linux arm64)
+        if: matrix.target == 'aarch64-unknown-linux-gnu'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-aarch64-linux-gnu
+          echo "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc" >> "$GITHUB_ENV"
+
+      - name: Build release
+        working-directory: agent
+        run: cargo build --release --target ${{ matrix.target }}
+
+      # GNU/Linux precisa do openssl? Não: o proxy só usa std+tokio, sem TLS.
+      # Nenhuma dependência nativa extra é necessária.
+
+      - name: Package (tar.gz)
+        if: runner.os != 'Windows'
+        working-directory: agent
+        run: |
+          mkdir -p stage
+          cp target/${{ matrix.target }}/release/${{ env.BIN }} stage/
+          tar -czf "${{ matrix.artifact }}" -C stage "${{ env.BIN }}"
+          sha256sum "${{ matrix.artifact }}" > "${{ matrix.artifact }}.sha256"
+
+      - name: Package (zip)
+        if: runner.os == 'Windows'
+        working-directory: agent
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force stage | Out-Null
+          Copy-Item "target/${{ matrix.target }}/release/${{ env.BIN }}.exe" stage/
+          Compress-Archive -Path "stage/${{ env.BIN }}.exe" -DestinationPath "${{ matrix.artifact }}"
+          $h = (Get-FileHash "${{ matrix.artifact }}" -Algorithm SHA256).Hash.ToLower()
+          "$h  ${{ matrix.artifact }}" | Out-File "${{ matrix.artifact }}.sha256"
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: agent/${{ matrix.artifact }}*
+
+  release:
+    name: publish release + extension.toml
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download all build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*
+          generate_release_notes: true
+
+      - name: Update extension.toml with release URLs + sha256
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import hashlib, os, re, sys
+
+          ver = os.environ["GITHUB_REF_NAME"].removeprefix("v")
+          base = f"https://github.com/{os.environ['GITHUB_REPOSITORY']}/releases/download/{os.environ['GITHUB_REF_NAME']}"
+          mapping = {
+              "opencode-manager-linux-x64.tar.gz": "linux-x86_64",
+              "opencode-manager-linux-arm64.tar.gz": "linux-aarch64",
+              "opencode-manager-darwin-arm64.tar.gz": "darwin-aarch64",
+              "opencode-manager-darwin-x64.tar.gz": "darwin-x86_64",
+              "opencode-manager-windows-x64.zip": "windows-x86_64",
+          }
+          text = open("extension.toml").read()
+          for fname, target in mapping.items():
+              sha = hashlib.sha256(open(f"dist/{fname}", "rb").read()).hexdigest()
+              # Substitui o archive do target específico
+              text = re.sub(
+                  rf"(\[agent_servers\.opencode-manager\.targets\.{target}\]\narchive = )\"[^\"]*\"",
+                  rf'\g<1>"{base}/{fname}"\nsha256 = "{sha}"',
+                  text,
+              )
+          # Atualiza a versão da extensão para a versão da tag
+          text = re.sub(r'^version = "[^"]*"', f'version = "{ver}"', text, count=1, flags=re.M)
+          open("extension.toml", "w").write(text)
+          print(text)
+          PY
+
+      - name: Commit extension.toml de release
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add extension.toml
+          if git diff --cached --quiet; then
+            echo "extension.toml já aponta para este release"
+          else
+            git commit -m "Release ${GITHUB_REF_NAME}: point extension.toml to release assets"
+            git push origin "HEAD:${GITHUB_REF_NAME%.*}.x" 2>/dev/null \
+              || git push origin HEAD:main
+          fi

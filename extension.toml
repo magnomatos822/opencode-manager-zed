@@ -16,7 +16,7 @@ cmd = "./opencode-manager"
 args = []
 
 [agent_servers.opencode-manager.targets.linux-aarch64]
-archive = "http://localhost:8765/opencode-manager-linux-x64.tar.gz"
+archive = "http://localhost:8765/opencode-manager-linux-arm64.tar.gz"
 cmd = "./opencode-manager"
 args = []
 

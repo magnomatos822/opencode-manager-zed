@@ -1,0 +1,73 @@
+# OpenCode Manager — extensão Zed
+
+Extensão de **Agent Server** para o Zed que executa o [OpenCode](https://opencode.ai) via
+**Agent Client Protocol (ACP)** — no mesmo estilo das extensões de Codex, Claude Code e Gemini —
+e adiciona **comandos internos de gerenciamento de sessões e consumo de tokens**, respondidos
+pelo proxy **sem gastar tokens**.
+
+## Como funciona
+
+```
+┌─────────┐  ACP (stdio)  ┌────────────────────┐  ACP (stdio)  ┌──────────────┐
+│   Zed   │◄─────────────►│  opencode-manager  │◄─────────────►│ opencode acp │
+└─────────┘               │   (proxy Rust)     │               └──────────────┘
+                          │  /usage /sessions  │
+                          └────────────────────┘
+```
+
+O Zed inicia o `opencode-manager`, que por sua vez inicia o `opencode acp` e repassa o
+protocolo bidirecionalmente. Quando o usuário digita um comando interno no painel do agente,
+o proxy responde na hora (consultando o CLI local do OpenCode) e não repassa o prompt.
+
+## Comandos internos (gratuitos)
+
+| Comando | Efeito |
+|---|---|
+| `/usage` | Consumo dos últimos 7 dias: sessões, prompts, tokens por modelo, custo |
+| `/usage all` | Consumo de todo o histórico |
+| `/sessions` | Últimas 10 sessões do projeto atual |
+| `/oc-help` | Ajuda dos comandos |
+
+Qualquer outra mensagem é repassada normalmente ao OpenCode.
+
+## Estrutura
+
+```
+├── extension.toml        # manifest do Agent Server (targets por plataforma)
+├── icons/opencode.svg    # ícone
+└── src/
+    ├── main.rs           # proxy stdio: repassa ACP e intercepta comandos
+    ├── acp.rs            # helpers de mensagens ACP v1
+    ├── commands.rs       # reconhecimento dos comandos internos
+    ├── discover.rs       # localização do binário opencode
+    ├── opencode.rs       # chamadas ao CLI (stats/session) + parsing
+    ├── report.rs         # relatórios em Markdown
+    └── tokens.rs         # formatação de números
+```
+
+## Desenvolvimento
+
+1. Build do proxy:
+   ```bash
+   cargo build --release
+   ```
+2. Empacote o binário e sirva localmente (o `extension.toml` de dev aponta para
+   `http://localhost:8765`):
+   ```bash
+   mkdir -p dist && cp target/release/opencode-manager dist/
+   tar -czf dist/opencode-manager-linux-x64.tar.gz -C dist opencode-manager
+   cd dist && python3 -m http.server 8765
+   ```
+3. No Zed: abra a pasta da extensão e instale como **dev extension**
+   (`zed: install dev extension` no Command Palette).
+4. Abra o Agent Panel e selecione **OpenCode Manager**.
+
+### Descoberta do binário do OpenCode
+
+O proxy procura, nesta ordem: `OPENCODE_MANAGER_BIN` → `~/.opencode/bin/opencode` → `opencode` no `PATH`.
+
+### Publicação
+
+Troque os `archive` do `extension.toml` pelas URLs do seu GitHub Release (com `sha256`)
+e envie um PR ao [zed-industries/extensions](https://github.com/zed-industries/extensions) —
+mesmo processo da extensão oficial do OpenCode.

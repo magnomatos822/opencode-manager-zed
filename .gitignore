@@ -1,0 +1,20 @@
+# Rust
+/target/
+**/*.rs.bk
+
+# Pacotes de distribuição locais (binários empacotados p/ o http.server de dev)
+/dist/
+*.tar.gz
+*.zip
+# exceto o ícone/versionamento da própria extensão
+!icons/*.svg
+
+# Arquivos do editor
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# Sistema operacional
+.DS_Store
+Thumbs.db

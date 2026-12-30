@@ -80,8 +80,25 @@ pub fn help_text() -> String {
 - `/sessions` — sessões recentes deste projeto
 - `/oc-help` — esta ajuda
 
-Qualquer outra mensagem é enviada normalmente ao OpenCode."#
+Os comandos também aparecem no menu "/" do editor. Qualquer outra mensagem é enviada normalmente ao OpenCode."#
         .to_string()
+}
+
+/// Card de resumo exibido quando uma thread nova é aberta no Zed.
+/// Consulta o CLI local; qualquer falha devolve texto vazio (sem card).
+pub fn welcome_card(cwd: &std::path::Path) -> String {
+    let stats = match opencode::fetch_stats(Some(7), cwd) {
+        Ok(s) => s,
+        Err(_) => return String::new(),
+    };
+    format!(
+        "### 👋 OpenCode Manager\n\nÚltimos 7 dias neste projeto: **{}** sessões · **{}** prompts · **{}** tokens de entrada · **{}** de saída · custo **US$ {:.2}**\n\nDigite `/` para ver os comandos — `/usage`, `/sessions` e `/oc-help` respondem na hora, sem gastar tokens.",
+        fmt_int(stats.sessions),
+        fmt_int(stats.prompts),
+        fmt_int(stats.input),
+        fmt_int(stats.output),
+        stats.cost
+    )
 }
 
 fn period_label(days: Option<u32>) -> String {
@@ -121,5 +138,12 @@ mod tests {
         assert_eq!(rel_time(now - 120_000), "há 2 min");
         assert_eq!(rel_time(now - 7_200_000), "há 2 h");
         assert_eq!(rel_time(now - 172_800_000), "há 2 d");
+    }
+
+    #[test]
+    fn welcome_card_mentions_commands() {
+        // Sem CLI disponível vazio; com CLI, cita os comandos.
+        let card = welcome_card(std::path::Path::new("."));
+        assert!(card.is_empty() || card.contains("/usage"));
     }
 }

@@ -122,9 +122,10 @@ jobs:
           text = open("extension.toml").read()
           for fname, target in mapping.items():
               sha = hashlib.sha256(open(f"dist/{fname}", "rb").read()).hexdigest()
-              # Substitui o archive do target específico
+              # Substitui o archive do target e QUALQUER sha256 anterior
+              # (idempotente: sem duplicar a linha em releases seguintes)
               text = re.sub(
-                  rf"(\[agent_servers\.opencode-manager\.targets\.{target}\]\narchive = )\"[^\"]*\"",
+                  rf"(\[agent_servers\.opencode-manager\.targets\.{target}\]\narchive = )\"[^\"]*\"(?:\nsha256 = \"[^\"]*\")?",
                   rf'\g<1>"{base}/{fname}"\nsha256 = "{sha}"',
                   text,
               )

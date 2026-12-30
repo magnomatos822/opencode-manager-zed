@@ -5,6 +5,8 @@
 //!   2. Inicia `opencode acp` como subprocesso e repassa ACP (stdin/stdout) bidirecionalmente.
 //!   3. Interpreta o prompt do usuário; se for um comando interno (/usage, /sessions, /oc-help),
 //!      responde direto (sem gastar tokens) e não repassa ao OpenCode.
+//!   4. Anuncia os comandos internos no menu "/" do editor (`available_commands_update`) e
+//!      mostra um card de resumo ao abrir uma thread nova.
 
 mod acp;
 mod commands;
@@ -13,14 +15,39 @@ mod opencode;
 mod report;
 mod tokens;
 
+use std::collections::HashMap;
 use std::io::Write;
+use std::path::PathBuf;
 use std::process::Stdio;
+use std::sync::{Arc, Mutex};
 
 use anyhow::Context;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
 
-use acp::PROTOCOL_VERSION;
+/// Estado compartilhado entre os dois sentidos do pipe.
+#[derive(Default)]
+struct State {
+    /// `session/new`|`session/load` em voo: request id → cwd anunciado pelo Zed.
+    pending: HashMap<String, PendingSession>,
+    /// cwd confirmado por sessionId (usado pelos comandos internos).
+    cwd_by_session: HashMap<String, PathBuf>,
+    /// sessionId → o opencode já anunciou `available_commands_update` nativo?
+    /// (evita que nosso anúncio substitua a lista nativa no Zed.)
+    native_commands: HashMap<String, bool>,
+}
+
+struct PendingSession {
+    cwd: Option<PathBuf>,
+    is_new: bool,
+}
+
+/// Sessão pronta: resposta de `session/new`|`session/load` repassada ao Zed.
+struct SessionReady {
+    session_id: String,
+    is_new: bool,
+    cwd: PathBuf,
+}
 
 fn main() -> anyhow::Result<()> {
     let rt = tokio::runtime::Builder::new_multi_thread()
@@ -42,7 +69,12 @@ async fn async_main() -> anyhow::Result<()> {
     let child_out = child.stdout.take().context("sem stdout do opencode")?;
     let mut child_in = child.stdin.take().context("sem stdin do opencode")?;
 
-    // Reencaminha tudo que o opencode manda para o stdout do proxy (logo, para o Zed).
+    let state = Arc::new(Mutex::new(State::default()));
+
+    // opencode → Zed: repassa tudo, mesclando nossos comandos em
+    // `available_commands_update` e disparando o card de resumo quando uma
+    // thread nova fica pronta.
+    let fwd_state = state.clone();
     let forward_task = tokio::spawn(async move {
         let mut reader = BufReader::new(child_out);
         let mut buf = Vec::new();
@@ -55,15 +87,22 @@ async fn async_main() -> anyhow::Result<()> {
             if buf.last() != Some(&b'\n') {
                 buf.push(b'\n');
             }
-            let copy = buf.clone();
-            if tokio::task::block_in_place(|| {
-                std::io::stdout()
-                    .write_all(&copy)
-                    .and_then(|_| std::io::stdout().flush())
-            })
-            .is_err()
-            {
+            let mut out = buf.clone();
+            let mut ready = None;
+            if let Ok(mut msg) = serde_json::from_slice::<serde_json::Value>(&buf) {
+                let (changed, r) = process_from_agent(&mut msg, &fwd_state);
+                if changed {
+                    if let Ok(v) = serde_json::to_vec(&msg) {
+                        out = v;
+                    }
+                }
+                ready = r;
+            }
+            if tokio::task::block_in_place(|| write_stdout(&out)).is_err() {
                 break;
+            }
+            if let Some(r) = ready {
+                tokio::spawn(announce_session(r, fwd_state.clone()));
             }
         }
     });
@@ -83,24 +122,25 @@ async fn async_main() -> anyhow::Result<()> {
         if buf.last() != Some(&b'\n') {
             buf.push(b'\n');
         }
-        let parsed = serde_json::from_slice::<serde_json::Value>(&buf).ok();
+        if let Ok(msg) = serde_json::from_slice::<serde_json::Value>(&buf) {
+            track_session_setup(&msg, &state);
 
-        if let Some((id, session_id, text)) = parsed.as_ref().and_then(commands::parse_prompt) {
-            if let Some(kind) = commands::command_kind(&text) {
-                let cwd = discover::cwd_of(parsed.as_ref().unwrap());
-                let reply = tokio::task::spawn_blocking(move || match kind {
-                    commands::CommandKind::Usage => report::render_usage(Some(7), &cwd),
-                    commands::CommandKind::Sessions => report::render_sessions(&cwd, 10),
-                    commands::CommandKind::Help => report::help_text(),
-                });
-                let text_reply = reply
+            if let Some((id, session_id, text)) = commands::parse_prompt(&msg) {
+                if let Some(kind) = commands::command_kind(&text) {
+                    let cwd = resolve_cwd(&state, &session_id, &msg);
+                    let reply = tokio::task::spawn_blocking(move || match kind {
+                        commands::CommandKind::Usage(days) => report::render_usage(days, &cwd),
+                        commands::CommandKind::Sessions(max) => report::render_sessions(&cwd, max),
+                        commands::CommandKind::Help => report::help_text(),
+                    })
                     .await
                     .unwrap_or_else(|_| "**Erro interno ao executar comando**".to_string());
-                let chunk = acp::agent_message_chunk(&session_id, &text_reply);
-                write_stdout(&serde_json::to_vec(&chunk)?)?;
-                let done = acp::prompt_end_turn(&id);
-                write_stdout(&serde_json::to_vec(&done)?)?;
-                continue;
+                    let chunk = acp::agent_message_chunk(&session_id, &reply);
+                    write_stdout(&serde_json::to_vec(&chunk)?)?;
+                    let done = acp::prompt_end_turn(&id);
+                    write_stdout(&serde_json::to_vec(&done)?)?;
+                    continue;
+                }
             }
         }
 
@@ -114,12 +154,159 @@ async fn async_main() -> anyhow::Result<()> {
     Ok::<(), anyhow::Error>(())
 }
 
+/// Registra `session/new`/`session/load` enviados pelo Zed: guarda o cwd por
+/// request id e se a sessão é nova (para o card de resumo).
+fn track_session_setup(msg: &serde_json::Value, state: &Arc<Mutex<State>>) {
+    let method = msg.get("method").and_then(|m| m.as_str()).unwrap_or("");
+    if !matches!(method, "session/new" | "session/load") {
+        return;
+    }
+    let id = id_string(msg.get("id"));
+    if id.is_empty() {
+        return;
+    }
+    let cwd = msg
+        .pointer("/params/cwd")
+        .and_then(|c| c.as_str())
+        .map(PathBuf::from);
+    state.lock().unwrap().pending.insert(
+        id,
+        PendingSession {
+            cwd,
+            is_new: method == "session/new",
+        },
+    );
+}
+
+/// Ajusta mensagens do opencode antes de irem ao Zed.
+/// Devolve `(mensagem alterada?, sessão pronta?)`.
+fn process_from_agent(
+    msg: &mut serde_json::Value,
+    state: &Arc<Mutex<State>>,
+) -> (bool, Option<SessionReady>) {
+    // Resposta (a session/new|load interessa; erro só limpa o registro).
+    if msg.get("result").is_some() || msg.get("error").is_some() {
+        let id = id_string(msg.get("id"));
+        let pending = state.lock().unwrap().pending.remove(&id);
+        let Some(result) = msg.get("result") else {
+            return (false, None);
+        };
+        let Some(session_id) = result
+            .get("sessionId")
+            .and_then(|v| v.as_str())
+            .map(String::from)
+        else {
+            return (false, None);
+        };
+        let Some(p) = pending else {
+            return (false, None);
+        };
+        let cwd = p
+            .cwd
+            .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
+        state
+            .lock()
+            .unwrap()
+            .cwd_by_session
+            .insert(session_id.clone(), cwd.clone());
+        return (
+            false,
+            Some(SessionReady {
+                session_id,
+                is_new: p.is_new,
+                cwd,
+            }),
+        );
+    }
+
+    // `available_commands_update` do opencode: marca a sessão como "anunciada"
+    // e garante nossos comandos na lista (a notificação substitui a lista inteira
+    // no Zed, então mesclamos em vez de deixar passar).
+    if msg.get("method").and_then(|m| m.as_str()) == Some("session/update")
+        && msg.pointer("/params/update/sessionUpdate").and_then(|s| s.as_str())
+            == Some("available_commands_update")
+    {
+        let session_id = msg
+            .pointer("/params/sessionId")
+            .and_then(|s| s.as_str())
+            .unwrap_or("")
+            .to_string();
+        state
+            .lock()
+            .unwrap()
+            .native_commands
+            .insert(session_id, true);
+        if let Some(arr) = msg
+            .pointer_mut("/params/update/availableCommands")
+            .and_then(|v| v.as_array_mut())
+        {
+            let mut changed = false;
+            for cmd in commands::internal_commands() {
+                let name = cmd.get("name").and_then(|n| n.as_str()).unwrap_or("");
+                if !arr
+                    .iter()
+                    .any(|c| c.get("name").and_then(|n| n.as_str()) == Some(name))
+                {
+                    arr.push(cmd);
+                    changed = true;
+                }
+            }
+            return (changed, None);
+        }
+    }
+
+    (false, None)
+}
+
+/// Anuncia os comandos internos e, em threads novas, envia o card de resumo.
+/// Se o opencode já anunciou seus comandos nativos para a sessão (eles passam
+/// pelo `process_from_agent`, que já insere os nossos na lista), não repetimos
+/// o anúncio — evitando sobrescrever a lista nativa no Zed.
+async fn announce_session(ready: SessionReady, state: Arc<Mutex<State>>) {
+    if !state
+        .lock()
+        .unwrap()
+        .native_commands
+        .contains_key(&ready.session_id)
+    {
+        let cmds = acp::available_commands_update(&ready.session_id, commands::internal_commands());
+        let _ = write_stdout(&serde_json::to_vec(&cmds).unwrap_or_default());
+    }
+
+    if !ready.is_new {
+        return;
+    }
+    let cwd = ready.cwd;
+    let sid = ready.session_id;
+    let card = tokio::task::spawn_blocking(move || report::welcome_card(&cwd))
+        .await
+        .unwrap_or_default();
+    if !card.is_empty() {
+        let msg = acp::agent_message_chunk(&sid, &card);
+        let _ = write_stdout(&serde_json::to_vec(&msg).unwrap_or_default());
+    }
+}
+
+/// cwd da sessão para os comandos internos: o registrado no `session/new`,
+/// ou o fallback do ambiente.
+fn resolve_cwd(state: &Arc<Mutex<State>>, session_id: &str, msg: &serde_json::Value) -> PathBuf {
+    if let Some(p) = state.lock().unwrap().cwd_by_session.get(session_id) {
+        return p.clone();
+    }
+    discover::cwd_of(msg.get("params").unwrap_or(&serde_json::Value::Null))
+}
+
+fn id_string(v: Option<&serde_json::Value>) -> String {
+    match v {
+        Some(serde_json::Value::String(s)) => s.clone(),
+        Some(serde_json::Value::Number(n)) => n.to_string(),
+        _ => String::new(),
+    }
+}
+
 fn write_stdout(bytes: &[u8]) -> std::io::Result<()> {
     let mut out = std::io::stdout().lock();
     out.write_all(bytes)?;
     out.write_all(b"\n")?;
     out.flush()
 }
-
-// Referencia o const para não warnings em builds futuros.
-const _: i64 = PROTOCOL_VERSION;

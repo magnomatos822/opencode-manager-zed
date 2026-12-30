@@ -3,15 +3,37 @@
 
 /// Tipos de comando suportados.
 pub enum CommandKind {
-    /// `/usage` — consumo de tokens/custo.
-    Usage,
-    /// `/sessions` — sessões recentes.
-    Sessions,
+    /// `/usage` — consumo de tokens/custo (`/usage 30`, `/usage all`).
+    Usage(Option<u32>),
+    /// `/sessions` — sessões recentes (`/sessions 20`).
+    Sessions(u32),
     /// `/oc-help` — ajuda.
     Help,
 }
 
-/// Extrai `(id, sessionId, texto)` de um request `session/prompt` (ACP v1).
+/// Comandos internos anunciados no menu "/" do editor do Zed
+/// (schema ACP v1 `AvailableCommand`, com dica de argumento opcional).
+pub fn internal_commands() -> Vec<serde_json::Value> {
+    vec![
+        serde_json::json!({
+            "name": "usage",
+            "description": "Consumo de tokens e custo (7 dias) — ex.: /usage 30, /usage all",
+            "input": { "hint": "dias (ex.: 30) ou \"all\"" }
+        }),
+        serde_json::json!({
+            "name": "sessions",
+            "description": "Últimas 10 sessões deste projeto — ex.: /sessions 20",
+            "input": { "hint": "quantidade (padrão 10)" }
+        }),
+        serde_json::json!({
+            "name": "oc-help",
+            "description": "Ajuda dos comandos internos do OpenCode Manager"
+        }),
+    ]
+}
+
+/// Extrai `(id, sessionId, texto)` de um request `session/prompt` (ACP v1:
+/// o texto vem em `params.prompt`, array de blocos de conteúdo).
 pub fn parse_prompt(msg: &serde_json::Value) -> Option<(serde_json::Value, String, String)> {
     if msg.get("method")?.as_str()? != "session/prompt" {
         return None;
@@ -24,7 +46,8 @@ pub fn parse_prompt(msg: &serde_json::Value) -> Option<(serde_json::Value, Strin
         .unwrap_or("")
         .to_string();
     let text = params
-        .get("content")
+        .get("prompt")
+        .or_else(|| params.get("content")) // compat: clientes que usam "content"
         .and_then(content_text)
         .unwrap_or_default();
     Some((id, session_id, text))
@@ -32,13 +55,31 @@ pub fn parse_prompt(msg: &serde_json::Value) -> Option<(serde_json::Value, Strin
 
 /// Mapeia o texto do prompt para um comando interno, se for o caso.
 pub fn command_kind(text: &str) -> Option<CommandKind> {
-    let mut parts = text.trim().split_whitespace();
+    let mut parts = text.split_whitespace();
     match parts.next()?.to_lowercase().as_str() {
-        "/usage" | "/cost" | "/consumo" => Some(CommandKind::Usage),
-        "/sessions" | "/sessoes" | "/sessões" => Some(CommandKind::Sessions),
+        "/usage" | "/cost" | "/consumo" => Some(CommandKind::Usage(parse_days(parts.next()))),
+        "/sessions" | "/sessoes" | "/sessões" => {
+            Some(CommandKind::Sessions(parse_count(parts.next())))
+        }
         "/oc-help" | "/ajuda" => Some(CommandKind::Help),
         _ => None,
     }
+}
+
+/// Argumento de `/usage`: número de dias, "all"/"tudo" (None), vazio/inválido = 7.
+fn parse_days(arg: Option<&str>) -> Option<u32> {
+    match arg.map(str::to_lowercase) {
+        None => Some(7),
+        Some(v) if v == "all" || v == "tudo" => None,
+        Some(v) => v.parse().ok().filter(|&d| d > 0).or(Some(7)),
+    }
+}
+
+/// Argumento de `/sessions`: quantidade (1..=100), padrão 10.
+fn parse_count(arg: Option<&str>) -> u32 {
+    arg.and_then(|a| a.parse().ok())
+        .filter(|&n| (1..=100).contains(&n))
+        .unwrap_or(10)
 }
 
 /// Extrai o texto de blocos de conteúdo ACP (string, {type:"text",text}, ou listas).
@@ -72,17 +113,28 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn parses_text_block_prompt() {
+    fn parses_prompt_field_v1() {
         let msg = json!({
             "jsonrpc": "2.0", "id": 7, "method": "session/prompt",
             "params": {"sessionId": "ses_1",
-                       "content": [{"type": "text", "text": "/usage"}]}
+                       "prompt": [{"type": "text", "text": "/usage"}]}
         });
         let (id, sid, text) = parse_prompt(&msg).unwrap();
         assert_eq!(id, json!(7));
         assert_eq!(sid, "ses_1");
         assert_eq!(text, "/usage");
         assert!(command_kind(&text).is_some());
+    }
+
+    #[test]
+    fn parses_content_field_legacy() {
+        let msg = json!({
+            "jsonrpc": "2.0", "id": 7, "method": "session/prompt",
+            "params": {"sessionId": "ses_1",
+                       "content": [{"type": "text", "text": "/sessions"}]}
+        });
+        let (_, _, text) = parse_prompt(&msg).unwrap();
+        assert_eq!(text, "/sessions");
     }
 
     #[test]
@@ -102,5 +154,33 @@ mod tests {
         assert!(command_kind("/consumo").is_some());
         assert!(command_kind("/sessoes").is_some());
         assert!(command_kind("/ajuda").is_some());
+    }
+
+    #[test]
+    fn usage_arguments() {
+        assert!(matches!(command_kind("/usage"), Some(CommandKind::Usage(Some(7)))));
+        assert!(matches!(command_kind("/usage 30"), Some(CommandKind::Usage(Some(30)))));
+        assert!(matches!(command_kind("/usage all"), Some(CommandKind::Usage(None))));
+        assert!(matches!(command_kind("/usage tudo"), Some(CommandKind::Usage(None))));
+        // inválido cai no padrão de 7 dias
+        assert!(matches!(command_kind("/usage abc"), Some(CommandKind::Usage(Some(7)))));
+    }
+
+    #[test]
+    fn sessions_arguments() {
+        assert!(matches!(command_kind("/sessions"), Some(CommandKind::Sessions(10))));
+        assert!(matches!(command_kind("/sessions 20"), Some(CommandKind::Sessions(20))));
+        // fora da faixa cai no padrão
+        assert!(matches!(command_kind("/sessions 500"), Some(CommandKind::Sessions(10))));
+    }
+
+    #[test]
+    fn internal_commands_are_well_formed() {
+        let cmds = internal_commands();
+        assert_eq!(cmds.len(), 3);
+        for c in &cmds {
+            assert!(c.get("name").and_then(|n| n.as_str()).unwrap_or("").starts_with(|c: char| c.is_ascii_alphanumeric()));
+            assert!(c.get("description").and_then(|d| d.as_str()).is_some_and(|d| !d.is_empty()));
+        }
     }
 }

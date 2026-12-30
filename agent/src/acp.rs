@@ -1,7 +1,9 @@
 //! Helpers mínimos do Agent Client Protocol (ACP) v1, no formato que o Zed fala
 //! (JSON-RPC por linha sobre stdio). Só o que precisamos para responder comandos internos.
 
-/// Versão do protocolo que declaramos no `initialize` quando respondemos no lugar do agente.
+/// Versão do protocolo declarada no `initialize` quando respondemos no lugar do agente.
+/// O proxy repassa o `initialize` real do opencode; mantido para referência/documentação.
+#[allow(dead_code)]
 pub const PROTOCOL_VERSION: i64 = 1;
 
 /// Notificação `session/update` com um chunk de texto do agente
@@ -15,6 +17,22 @@ pub fn agent_message_chunk(session_id: &str, text: &str) -> serde_json::Value {
             "update": {
                 "sessionUpdate": "agent_message_chunk",
                 "content": { "type": "text", "text": text }
+            }
+        }
+    })
+}
+
+/// Notificação `session/update` anunciando comandos no menu "/" do editor
+/// (spec ACP v1: `available_commands_update`, enviada após criar a sessão).
+pub fn available_commands_update(session_id: &str, commands: Vec<serde_json::Value>) -> serde_json::Value {
+    serde_json::json!({
+        "jsonrpc": "2.0",
+        "method": "session/update",
+        "params": {
+            "sessionId": session_id,
+            "update": {
+                "sessionUpdate": "available_commands_update",
+                "availableCommands": commands
             }
         }
     })

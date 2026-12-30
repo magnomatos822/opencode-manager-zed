@@ -12,21 +12,35 @@ pelo proxy **sem gastar tokens**.
 │   Zed   │◄─────────────►│  opencode-manager  │◄─────────────►│ opencode acp │
 └─────────┘               │   (proxy Rust)     │               └──────────────┘
                           │  /usage /sessions  │
+                          │  menu "/" + card   │
                           └────────────────────┘
 ```
 
 O Zed inicia o `opencode-manager`, que por sua vez inicia o `opencode acp` e repassa o
-protocolo bidirecionalmente. Quando o usuário digita um comando interno no painel do agente,
-o proxy responde na hora (consultando o CLI local do OpenCode) e não repassa o prompt.
+protocolo bidirecionalmente. O proxy também:
+
+- **Anuncia os comandos internos** no menu "/" do editor (mesclando com os comandos
+  nativos do OpenCode na notificação `available_commands_update`);
+- **Mostra um card de resumo** (consumo dos últimos 7 dias) quando uma thread nova é aberta;
+- **Intercepta comandos internos**: quando o usuário digita um comando interno no painel,
+  o proxy responde na hora (consultando o CLI local do OpenCode) e não repassa o prompt.
 
 ## Comandos internos (gratuitos)
+
+Os comandos aparecem no **menu "/"** do editor do painel de agente (anunciados via
+`available_commands_update` do ACP) e também funcionam digitados diretamente:
 
 | Comando | Efeito |
 |---|---|
 | `/usage` | Consumo dos últimos 7 dias: sessões, prompts, tokens por modelo, custo |
+| `/usage 30` | Consumo dos últimos 30 dias |
 | `/usage all` | Consumo de todo o histórico |
 | `/sessions` | Últimas 10 sessões do projeto atual |
+| `/sessions 20` | Últimas 20 sessões |
 | `/oc-help` | Ajuda dos comandos |
+
+Ao abrir uma **thread nova**, o painel mostra um card de resumo com o consumo dos
+últimos 7 dias do projeto (também sem gastar tokens).
 
 Qualquer outra mensagem é repassada normalmente ao OpenCode.
 

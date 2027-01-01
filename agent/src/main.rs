@@ -19,6 +19,7 @@ use std::collections::HashMap;
 use std::io::Write;
 use std::path::PathBuf;
 use std::process::Stdio;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use anyhow::Context;
@@ -26,6 +27,9 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
 
 use crate::opencode as oc;
+
+/// Contador para ids de elicitation injetados pelo proxy.
+static NEXT_ELICITATION_ID: AtomicU64 = AtomicU64::new(1);
 
 /// Estado compartilhado entre os dois sentidos do pipe.
 #[derive(Default)]
@@ -37,6 +41,11 @@ struct State {
     /// sessionId → o opencode já anunciou `available_commands_update` nativo?
     /// (evita que nosso anúncio substitua a lista nativa no Zed.)
     native_commands: HashMap<String, bool>,
+    /// sessões vistas no último `/sessions` (índice do form → id ACP),
+    /// para resolver a escolha do usuário no elicitation form.
+    listed_sessions: Vec<String>,
+    /// Elicitations nossos em voo: id do request → sessionId que o pediu.
+    pending_elicitation: HashMap<String, String>,
 }
 
 struct PendingSession {
@@ -140,21 +149,97 @@ async fn async_main() -> anyhow::Result<()> {
         if let Ok(msg) = serde_json::from_slice::<serde_json::Value>(&buf) {
             track_session_setup(&msg, &state);
 
+            // Resposta a um elicitation injetado por nós (menu /sessions).
+            if let Some(reply) = handle_elicitation_response(&msg, &state).await {
+                if let Some((elicit_sid, out)) = reply {
+                    let chunk = acp::agent_message_chunk(&elicit_sid, &out);
+                    write_stdout(&serde_json::to_vec(&chunk)?)?;
+                }
+                continue;
+            }
+
             if let Some((id, session_id, text)) = commands::parse_prompt(&msg) {
                 if let Some(kind) = commands::command_kind(&text) {
                     let cwd = resolve_cwd(&state, &session_id, &msg);
                     let sid = session_id.clone();
+
+                    // `/sessions` injeta um elicitation form (menu clicável no
+                    // painel); o turno do prompt encerra na hora e a escolha
+                    // do usuário volta como resposta do request injetado.
+                    if let commands::CommandKind::Sessions(action) = &kind {
+                        let listed =
+                            tokio::task::spawn_blocking(|| oc::fetch_sessions_menu())
+                                .await
+                                .unwrap_or_default();
+                        if listed.is_empty() {
+                            let chunk = acp::agent_message_chunk(
+                                &session_id,
+                                "_Nenhuma sessão registrada neste projeto._",
+                            );
+                            write_stdout(&serde_json::to_vec(&chunk)?)?;
+                            let done = acp::prompt_end_turn(&id);
+                            write_stdout(&serde_json::to_vec(&done)?)?;
+                            continue;
+                        }
+                        let (message, title, current_id) = match action {
+                            commands::SessionsAction::Delete => (
+                                "🗑 **Apagar sessão** — escolha a que será removida (a conversa é apagada de vez):",
+                                "Sessão a apagar",
+                                String::new(),
+                            ),
+                            commands::SessionsAction::Pick => (
+                                "**Sessões recentes** — escolha uma; para retomá-la use o seletor de threads (`ctrl+tab`) ou a sidebar (`ctrl+alt+j`):",
+                                "Sessão",
+                                sid.clone(),
+                            ),
+                        };
+                        let options: Vec<(String, String)> = listed
+                            .iter()
+                            .take(15)
+                            .map(|s| {
+                                let mark = if s.id == current_id {
+                                    " ← atual"
+                                } else {
+                                    ""
+                                };
+                                (s.id.clone(), format!("{} — {}{}", s.title, s.rel_time(), mark))
+                            })
+                            .collect();
+                        let elicit_id = 9_000_000
+                            + (NEXT_ELICITATION_ID.fetch_add(1, Ordering::Relaxed) % 100_000)
+                                as i64;
+                        {
+                            let mut st = state.lock().unwrap();
+                            st.pending_elicitation
+                                .insert(elicit_id.to_string(), sid.clone());
+                            if matches!(action, commands::SessionsAction::Delete) {
+                                st.pending_elicitation
+                                    .insert(format!("{}:action", elicit_id), "delete".into());
+                            }
+                            st.listed_sessions =
+                                listed.iter().take(15).map(|s| s.id.clone()).collect();
+                        }
+                        let form = acp::elicitation_form(
+                            elicit_id,
+                            &session_id,
+                            message,
+                            title,
+                            "Escolha entre as sessões recentes deste projeto",
+                            &options,
+                        );
+                        write_stdout(&serde_json::to_vec(&form)?)?;
+                        let done = acp::prompt_end_turn(&id);
+                        write_stdout(&serde_json::to_vec(&done)?)?;
+                        continue;
+                    }
+
                     let (reply, new_mode) = tokio::task::spawn_blocking(move || match kind {
                         commands::CommandKind::Usage(days) => {
                             (report::render_usage(days, &cwd), None)
                         }
-                        commands::CommandKind::Sessions(max) => (
-                            report::render_sessions_marked(&cwd, max, &sid),
-                            None,
-                        ),
                         commands::CommandKind::Mode(mode) => {
                             let reply = report::set_mode(&cwd, &sid, &mode);
-                            // confirma o modo no banco local; se mudou, o Zed
+                            // confirma o modo no serviço; se mudou, o Zed
                             // é avisado com current_mode_update logo abaixo
                             let confirmed = oc::current_mode(&sid).unwrap_or_default();
                             let changed = if confirmed.is_empty() {
@@ -165,6 +250,7 @@ async fn async_main() -> anyhow::Result<()> {
                             (reply, changed)
                         }
                         commands::CommandKind::Help => (report::help_text(), None),
+                        commands::CommandKind::Sessions(_) => unreachable!(),
                     })
                     .await
                     .unwrap_or_else(|_| {
@@ -200,6 +286,78 @@ async fn async_main() -> anyhow::Result<()> {
     let _ = child.wait().await;
     let _ = forward_task.await;
     Ok::<(), anyhow::Error>(())
+}
+
+/// Resposta a um elicitation injetado pelo proxy (menus de /sessions).
+/// Devolve `Some((session_id, mensagem))` quando consumiu a mensagem;
+/// `Some((sid, None))` quando o usuário cancelou; `None` quando não é nosso.
+async fn handle_elicitation_response(
+    msg: &serde_json::Value,
+    state: &Arc<Mutex<State>>,
+) -> Option<Option<(String, String)>> {
+    // Só respostas a requests (com id); nossas notificações não têm id de elicitation.
+    if msg.get("method").is_some() {
+        return None;
+    }
+    let id_str = id_string(msg.get("id"));
+    let Ok(elicit_id) = id_str.parse::<i64>() else {
+        return None;
+    };
+    if !(9_000_000..10_000_000).contains(&elicit_id) {
+        return None;
+    }
+    let (sid, action) = {
+        let mut st = state.lock().unwrap();
+        let Some(sid) = st.pending_elicitation.remove(&id_str) else {
+            return None;
+        };
+        let action = st
+            .pending_elicitation
+            .remove(&format!("{}:action", id_str));
+        (sid, action)
+    };
+    let is_delete = action.is_some();
+
+    // result.content: [{type:"text", text:"<id escolhido>"}] ou cancel (erro).
+    let choice = msg
+        .pointer("/result/content")
+        .and_then(|c| c.as_array())
+        .and_then(|arr| arr.first())
+        .and_then(|b| b.get("text"))
+        .and_then(|t| t.as_str())
+        .map(String::from);
+    let Some(choice) = choice else {
+        return Some(Some((
+            sid,
+            "_Menu fechado — nenhuma sessão escolhida._".to_string(),
+        )));
+    };
+
+    if is_delete {
+        // Apaga de verdade via serviço/CLI (session/delete do OpenCode).
+        let victim = choice.clone();
+        let out = tokio::task::spawn_blocking(move || oc::delete_session(&victim))
+            .await
+            .unwrap_or_else(|_| Err(anyhow::anyhow!("falha interna")));
+        let text = match out {
+            Ok(()) => format!("🗑 Sessão `{}` apagada.", choice),
+            Err(e) => format!("**Não consegui apagar:** {}", e),
+        };
+        return Some(Some((sid, text)));
+    }
+
+    // Escolha informativa: o ACP não deixa o agente trocar a thread do Zed;
+    // mostramos o que fazer com o picker nativo.
+    let picked = choice.clone();
+    let title = tokio::task::spawn_blocking(move || oc::session_title_of(&picked))
+        .await
+        .unwrap_or_default();
+    let text = format!(
+        "**{}** (`{}`)\n\nPara retomá-la: `ctrl+tab` (seletor de threads) ou `ctrl+alt+j` (sidebar). No Thread History (`ctrl+g`) é possível restaurar, arquivar e apagar.",
+        if title.is_empty() { "Sessão escolhida".to_string() } else { title },
+        choice
+    );
+    Some(Some((sid, text)))
 }
 
 /// Registra `session/new`/`session/load` enviados pelo Zed: guarda o cwd por

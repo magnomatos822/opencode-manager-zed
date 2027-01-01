@@ -5,12 +5,20 @@
 pub enum CommandKind {
     /// `/usage` — consumo de tokens/custo (`/usage 30`, `/usage all`).
     Usage(Option<u32>),
-    /// `/sessions` — sessões recentes (`/sessions 20`).
-    Sessions(u32),
+    /// `/sessions` — menu visual de sessões (`/sessions rm` = modo apagar).
+    Sessions(SessionsAction),
     /// `/mode` — troca o modo/agent da sessão atual (`/mode plan`, `/mode build`).
     Mode(String),
     /// `/oc-help` — ajuda.
     Help,
+}
+
+/// Modo do menu de sessões.
+pub enum SessionsAction {
+    /// Abrir/marcar (padrão).
+    Pick,
+    /// Apagar sessões.
+    Delete,
 }
 
 /// Comandos internos anunciados no menu "/" do editor do Zed
@@ -24,8 +32,8 @@ pub fn internal_commands() -> Vec<serde_json::Value> {
         }),
         serde_json::json!({
             "name": "sessions",
-            "description": "Últimas 10 sessões deste projeto — ex.: /sessions 20",
-            "input": { "hint": "quantidade (padrão 10)" }
+            "description": "Menu visual das sessões deste projeto — escolha, apague (/sessions rm)",
+            "input": { "hint": "\"rm\" para modo apagar (padrão: escolher)" }
         }),
         serde_json::json!({
             "name": "mode",
@@ -66,7 +74,13 @@ pub fn command_kind(text: &str) -> Option<CommandKind> {
     match parts.next()?.to_lowercase().as_str() {
         "/usage" | "/cost" | "/consumo" => Some(CommandKind::Usage(parse_days(parts.next()))),
         "/sessions" | "/sessoes" | "/sessões" => {
-            Some(CommandKind::Sessions(parse_count(parts.next())))
+            let action = match parts.next().map(|a| a.to_lowercase()) {
+                Some(v) if v == "rm" || v == "del" || v == "delete" || v == "apagar" => {
+                    SessionsAction::Delete
+                }
+                _ => SessionsAction::Pick,
+            };
+            Some(CommandKind::Sessions(action))
         }
         "/mode" | "/modo" | "/agent" => {
             Some(CommandKind::Mode(parts.next().unwrap_or("").to_lowercase()))
@@ -85,13 +99,6 @@ fn parse_days(arg: Option<&str>) -> Option<u32> {
         Some(v) if v == "hoje" || v == "today" => Some(0),
         Some(v) => v.parse().ok().filter(|&d| d <= 90).or(Some(7)),
     }
-}
-
-/// Argumento de `/sessions`: quantidade (1..=100), padrão 10.
-fn parse_count(arg: Option<&str>) -> u32 {
-    arg.and_then(|a| a.parse().ok())
-        .filter(|&n| (1..=100).contains(&n))
-        .unwrap_or(10)
 }
 
 /// Extrai o texto de blocos de conteúdo ACP (string, {type:"text",text}, ou listas).
@@ -204,10 +211,24 @@ mod tests {
 
     #[test]
     fn sessions_arguments() {
-        assert!(matches!(command_kind("/sessions"), Some(CommandKind::Sessions(10))));
-        assert!(matches!(command_kind("/sessions 20"), Some(CommandKind::Sessions(20))));
-        // fora da faixa cai no padrão
-        assert!(matches!(command_kind("/sessions 500"), Some(CommandKind::Sessions(10))));
+        use super::SessionsAction;
+        assert!(matches!(
+            command_kind("/sessions"),
+            Some(CommandKind::Sessions(SessionsAction::Pick))
+        ));
+        assert!(matches!(
+            command_kind("/sessions rm"),
+            Some(CommandKind::Sessions(SessionsAction::Delete))
+        ));
+        assert!(matches!(
+            command_kind("/sessions apagar"),
+            Some(CommandKind::Sessions(SessionsAction::Delete))
+        ));
+        // argumento desconhecido cai no modo escolher
+        assert!(matches!(
+            command_kind("/sessions 500"),
+            Some(CommandKind::Sessions(SessionsAction::Pick))
+        ));
     }
 
     #[test]

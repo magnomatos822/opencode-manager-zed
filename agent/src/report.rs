@@ -56,35 +56,13 @@ pub fn render_usage(days: Option<u32>, cwd: &std::path::Path) -> String {
 
 /// Versão com a thread atual marcada: o id da sessão ACP em uso é o mesmo
 /// id que o OpenCode lista em `session list`, então dá para destacar.
-pub fn render_sessions_marked(cwd: &std::path::Path, max: u32, current_id: &str) -> String {
-    match opencode::fetch_sessions(cwd, max) {
-        Ok(sessions) if sessions.is_empty() => {
-            "_Nenhuma sessão registrada neste projeto._".to_string()
-        }
-        Ok(sessions) => {
-            let mut out = String::from("## 🗂️ Sessões recentes\n\n");
-            for s in &sessions {
-                let is_current = !current_id.is_empty() && s.id == current_id;
-                out.push_str(&format!(
-                    "- **{}** — `{}` · {}{}\n",
-                    session_title(s),
-                    s.id,
-                    rel_time(s.updated_ms),
-                    if is_current { " ← **atual**" } else { "" }
-                ));
-            }
-            out
-        }
-        Err(e) => format!("**Erro ao listar sessões:** {}", e),
-    }
-}
-
 pub fn help_text() -> String {
     r#"## Comandos disponíveis (não consomem tokens)
 
 - `/usage` — consumo dos últimos 7 dias (tokens, custo, por modelo)
 - `/usage hoje` — só hoje · `/usage 30` — últimos 30 dias · `/usage all` — tudo
-- `/sessions` — sessões recentes deste projeto (a thread atual aparece marcada)
+- `/sessions` — menu visual das sessões (escolha clicável)
+- `/sessions rm` — menu para apagar uma sessão
 - `/mode plan` — troca o modo da sessão atual · `/mode build` — volta ao modo normal
   - `/mode` sem argumento mostra os modos disponíveis
 - `/oc-help` — esta ajuda
@@ -232,82 +210,11 @@ fn period_label(days: Option<u32>) -> String {
     }
 }
 
-/// Título de exibição da sessão: o título do OpenCode ou, quando a sessão
-/// ainda não tem título (null/vazio), uma descrição legível pela data de criação.
-fn session_title(s: &opencode::SessionInfo) -> String {
-    if !s.title.trim().is_empty() {
-        return s.title.clone();
-    }
-    format!("Sessão de {}", date_time(s.created_ms))
-}
-
-/// `2026-12-30 13:45` a partir de milissegundos desde a época (hora local).
-fn date_time(ms: i64) -> String {
-    let offset_secs = local_utc_offset_secs();
-    date_time_with_offset(ms, offset_secs)
-}
-
-/// Mesma conversão com offset UTC explícito (testável sem depender do fuso).
-fn date_time_with_offset(ms: i64, offset_secs: i64) -> String {
-    if ms <= 0 {
-        return "data desconhecida".into();
-    }
-    let secs = ms / 1000 + offset_secs;
-    let days = secs.div_euclid(86_400);
-    let tod = secs.rem_euclid(86_400);
-    let (h, m) = (tod / 3600, (tod % 3600) / 60);
-    // Algoritmo de days-from-civil inverso (Howard Hinnant).
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z.rem_euclid(146_097);
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let y = yoe + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let mth = if mp < 10 { mp + 3 } else { mp - 9 };
-    let y = if mth <= 2 { y + 1 } else { y };
-    format!("{:04}-{:02}-{:02} {:02}:{:02}", y, mth, d, h, m)
-}
-
-/// Offset do fuso local em segundos (o `date_time` usa para exibir hora local).
-fn local_utc_offset_secs() -> i64 {
-    // libc `timezone` não está disponível sem dep extra; comparamos a data local
-    // do sistema via variável TZ implícita: usamos `libc::daylight`? Sem libc:
-    // deriva do ambiente — executa `date +%z` uma vez (barato: só em /sessions).
-    std::process::Command::new("date")
-        .arg("+%z")
-        .output()
-        .ok()
-        .and_then(|o| String::from_utf8(o.stdout).ok())
-        .and_then(|s| {
-            let s = s.trim();
-            let sign: i64 = if s.starts_with('-') { -1 } else { 1 };
-            let h: i64 = s.get(1..3)?.parse().ok()?;
-            let m: i64 = s.get(3..5)?.parse().ok()?;
-            Some(sign * (h * 3600 + m * 60))
-        })
-        .unwrap_or(0)
-}
-
-fn rel_time(ms: i64) -> String {
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or(0);
-    let secs = ((now - ms) / 1000).max(0);
-    match secs {
-        0..=59 => "agora".into(),
-        60..=3599 => format!("há {} min", secs / 60),
-        3600..=86_399 => format!("há {} h", secs / 3600),
-        86_400..=2_591_999 => format!("há {} d", secs / 86_400),
-        _ => format!("há {} meses", secs / 2_592_000),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::opencode::rel_time_for_test;
+    use crate::opencode::date_time_for_test;
 
     #[test]
     fn rel_time_units() {
@@ -315,10 +222,10 @@ mod tests {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_millis() as i64;
-        assert_eq!(rel_time(now - 30_000), "agora");
-        assert_eq!(rel_time(now - 120_000), "há 2 min");
-        assert_eq!(rel_time(now - 7_200_000), "há 2 h");
-        assert_eq!(rel_time(now - 172_800_000), "há 2 d");
+        assert_eq!(rel_time_for_test(now - 30_000), "agora");
+        assert_eq!(rel_time_for_test(now - 120_000), "há 2 min");
+        assert_eq!(rel_time_for_test(now - 7_200_000), "há 2 h");
+        assert_eq!(rel_time_for_test(now - 172_800_000), "há 2 d");
     }
 
     #[test]
@@ -326,35 +233,11 @@ mod tests {
         // Valores fixos com offset explícito: 2026-12-30 15:00 UTC
         // = 12:00 em UTC-3 (São Paulo), = 20:30 em UTC+5:30 (Índia).
         let ms = 1_798_642_800_000_i64;
-        assert_eq!(date_time_with_offset(ms, -3 * 3600), "2026-12-30 12:00");
-        assert_eq!(date_time_with_offset(ms, 5 * 3600 + 1800), "2026-12-30 20:30");
-        assert_eq!(date_time_with_offset(ms, 0), "2026-12-30 15:00");
+        assert_eq!(date_time_for_test(ms, -3 * 3600), "2026-12-30 12:00");
+        assert_eq!(date_time_for_test(ms, 5 * 3600 + 1800), "2026-12-30 20:30");
+        assert_eq!(date_time_for_test(ms, 0), "2026-12-30 15:00");
         // virada de dia: 2026-12-31 01:00 em UTC+10
-        assert_eq!(date_time_with_offset(ms, 10 * 3600), "2026-12-31 01:00");
-        // epoch 0/negativo = data desconhecida
-        assert_eq!(date_time(0), "data desconhecida");
-        assert_eq!(date_time(-5), "data desconhecida");
-    }
-
-    #[test]
-    fn session_title_falls_back_to_date() {
-        let mut s = sample_session("Fix do proxy");
-        assert_eq!(session_title(&s), "Fix do proxy");
-        s.title = String::new();
-        // 2026-12-30 15:00 UTC = 12:00 no fuso de São Paulo (UTC-3) desta máquina
-        assert_eq!(session_title(&s), "Sessão de 2026-12-30 12:00");
-        s.title = "   ".into();
-        assert_eq!(session_title(&s), "Sessão de 2026-12-30 12:00");
-    }
-
-    fn sample_session(title: &str) -> opencode::SessionInfo {
-        opencode::SessionInfo {
-            id: "ses_x".into(),
-            title: title.into(),
-            directory: "/tmp".into(),
-            created_ms: 1_798_642_800_000, // 2026-12-30 15:00 UTC
-            updated_ms: 1_798_642_800_000,
-        }
+        assert_eq!(date_time_for_test(ms, 10 * 3600), "2026-12-31 01:00");
     }
 
     #[test]

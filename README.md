@@ -36,12 +36,20 @@ Os comandos aparecem no **menu "/"** do editor do painel de agente (anunciados v
 | `/usage hoje` | Consumo de hoje |
 | `/usage 30` | Consumo dos últimos 30 dias |
 | `/usage all` | Consumo de todo o histórico |
-| `/sessions` | Últimas 10 sessões do projeto atual (a thread em uso aparece marcada) |
-| `/sessions 20` | Últimas 20 sessões |
+| `/sessions` | **Menu visual** das sessões do projeto — escolha clicável no painel |
+| `/sessions rm` | Menu para **apagar** uma sessão (remoção real, sem confirmação extra) |
 | `/mode` | Lista os modos disponíveis (build, plan, agentes do projeto) e o atual |
 | `/mode plan` | Troca o modo da sessão atual (sem gastar tokens) |
 | `/mode build` | Volta ao modo build |
 | `/oc-help` | Ajuda dos comandos |
+
+### Gerenciamento visual de sessões
+
+Três caminhos complementares:
+
+- **`/sessions` no chat** — menu nativo do Zed (elicitation form) com as sessões recentes clicáveis; `/sessions rm` apaga a escolhida.
+- **Seletor de threads** (`ctrl+tab`) — troca rápida entre as threads abertas recentemente.
+- **Threads Sidebar** (`ctrl+alt+j`) — todas as threads do projeto; o botão **Import Threads** no Thread History (`ctrl+g` / ícone de relógio) importa as sessões do OpenCode (via ACP `session/list`, que o proxy repassa). Na sidebar e no histórico: clicar restaura, `shift+backspace` arquiva, ícone de lixo apaga — igual aos plugins do Codex e Claude Code.
 
 Os números do `/usage` e do card de boas-vindas são **do projeto aberto no editor**
 (o proxy consulta o CLI com `--project="."` a partir do diretório da thread), não do

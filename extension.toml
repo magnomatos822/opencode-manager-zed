@@ -1,7 +1,7 @@
 id = "opencode-manager"
 name = "OpenCode Manager"
 description = "OpenCode como agente no Zed, com comandos internos de sessões e consumo de tokens (/usage, /sessions) sem gastar tokens."
-version = "0.1.4"
+version = "0.1.5"
 schema_version = 1
 authors = ["Magno Matos"]
 repository = "https://github.com/magnomatos822/opencode-manager-zed"

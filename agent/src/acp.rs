@@ -62,3 +62,42 @@ pub fn current_mode_update(session_id: &str, mode_id: &str) -> serde_json::Value
         }
     })
 }
+
+/// Request `elicitation/create` (agent → client): form nativo do painel do Zed.
+/// O schema é um JSON Schema com um campo enum (oneOf de const) — as opções
+/// aparecem como botões/lista clicável.
+pub fn elicitation_form(
+    id: i64,
+    session_id: &str,
+    message: &str,
+    field_title: &str,
+    field_description: &str,
+    options: &[(String, String)], // (valor, rótulo)
+) -> serde_json::Value {
+    let one_of: Vec<serde_json::Value> = options
+        .iter()
+        .map(|(value, label)| serde_json::json!({ "const": value, "title": label }))
+        .collect();
+    serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "method": "elicitation/create",
+        "params": {
+            "sessionId": session_id,
+            "mode": "form",
+            "message": message,
+            "requestedSchema": {
+                "type": "object",
+                "properties": {
+                    "choice": {
+                        "type": "string",
+                        "title": field_title,
+                        "description": field_description,
+                        "oneOf": one_of
+                    }
+                },
+                "required": ["choice"]
+            }
+        }
+    })
+}

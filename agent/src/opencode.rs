@@ -260,45 +260,195 @@ fn urlencode(s: &std::path::Path) -> String {
         .collect()
 }
 
-/// Sessão recente no formato de `opencode session list --format json`.
-pub struct SessionInfo {
+/// Sessão para o menu visual (/sessions): id, título curto e idade relativa.
+pub struct MenuSession {
     pub id: String,
     pub title: String,
-    #[allow(dead_code)] // mantido para uso futuro (filtro por diretório/projeto)
-    pub directory: String,
-    #[allow(dead_code)] // mantido para uso futuro (agrupamento por data)
-    pub created_ms: i64,
     pub updated_ms: i64,
 }
 
-/// Lista as sessões mais recentes do projeto atual.
-pub fn fetch_sessions(cwd: &std::path::Path, max: u32) -> Result<Vec<SessionInfo>> {
-    let raw = run_cli(
-        &["session", "list", "--format", "json", "--max-count", &max.to_string()],
-        cwd,
-    )?;
-    let arr: serde_json::Value = serde_json::from_str(&raw)?;
-    let mut out = Vec::new();
-    if let Some(items) = arr.as_array() {
-        for it in items {
-            out.push(SessionInfo {
-                id: it.get("id").and_then(|v| v.as_str()).unwrap_or("").into(),
-                title: it
-                    .get("title")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .into(),
-                directory: it
-                    .get("directory")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .into(),
-                created_ms: it.get("created").and_then(|v| v.as_i64()).unwrap_or(0),
-                updated_ms: it.get("updated").and_then(|v| v.as_i64()).unwrap_or(0),
-            });
+impl MenuSession {
+    /// Idade relativa ("agora", "há 2 h"...).
+    pub fn rel_time(&self) -> String {
+        rel_time_ms(self.updated_ms)
+    }
+}
+
+/// Sessões do projeto atual para o menu, mais recentes primeiro.
+/// Usa o serviço (session/list equivalente) com fallback para o CLI.
+pub fn fetch_sessions_menu() -> Vec<MenuSession> {
+    // Serviço: GET /api/session?directory=<cwd do processo> não é o filtro
+    // correto; o CLI `session list` já faz o filtro por projeto — use-o.
+    match run_cli(
+        &["session", "list", "--format", "json", "--max-count", "15"],
+        &std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from(".")),
+    ) {
+        Ok(raw) => parse_menu_sessions(&raw),
+        Err(_) => Vec::new(),
+    }
+}
+
+fn parse_menu_sessions(raw: &str) -> Vec<MenuSession> {
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(raw) else {
+        return Vec::new();
+    };
+    v.as_array()
+        .map(|arr| {
+            arr.iter()
+                .map(|it| MenuSession {
+                    id: it.get("id").and_then(|v| v.as_str()).unwrap_or("").into(),
+                    title: session_label(
+                        it.get("title").and_then(|v| v.as_str()).unwrap_or(""),
+                        it.get("created").and_then(|v| v.as_i64()).unwrap_or(0),
+                    ),
+                    updated_ms: it.get("updated").and_then(|v| v.as_i64()).unwrap_or(0),
+                })
+                .filter(|s| !s.id.is_empty())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Rótulo do menu: título do OpenCode ou "Sessão de <data>".
+fn session_label(title: &str, created_ms: i64) -> String {
+    if !title.trim().is_empty() {
+        return title.trim().to_string();
+    }
+    format!("Sessão de {}", date_time_ms(created_ms))
+}
+
+/// Título de uma sessão específica (para a confirmação do menu).
+pub fn session_title_of(session_id: &str) -> String {
+    // Busca no banco local é cara; o serviço GET /api/session/{id} é direto.
+    let svc = match service() {
+        Ok(s) => s,
+        Err(_) => return String::new(),
+    };
+    let client = match http_client() {
+        Ok(c) => c,
+        Err(_) => return String::new(),
+    };
+    let url = format!("{}/api/session/{}", svc.url, session_id);
+    let body = match client
+        .get(&url)
+        .set("Authorization", svc.auth_header().as_str())
+        .call()
+    {
+        Ok(r) => r,
+        Err(_) => return String::new(),
+    };
+    let v = body.into_json::<serde_json::Value>().unwrap_or_default();
+    v.pointer("/data/title")
+        .and_then(|t| t.as_str())
+        .unwrap_or_default()
+        .to_string()
+}
+
+/// Apaga a sessão (e filhas) — equivalente a `opencode session delete`.
+/// Tenta o serviço (POST não existe; usa o DELETE da API) e cai para o CLI.
+pub fn delete_session(session_id: &str) -> Result<()> {
+    if let Ok(svc) = service() {
+        if let Ok(client) = http_client() {
+            let url = format!("{}/api/session/{}", svc.url, session_id);
+            if let Ok(resp) = client
+                .delete(&url)
+                .set("Authorization", svc.auth_header().as_str())
+                .call()
+            {
+                let st = resp.status();
+                if st == 200 || st == 204 {
+                    return Ok(());
+                }
+                if st == 401 {
+                    // token velho: segue para o CLI
+                } else {
+                    anyhow::bail!("o serviço respondeu com status {}", st);
+                }
+            }
         }
     }
-    Ok(out)
+    let cwd = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
+    let out = run_cli(&["session", "delete", session_id], &cwd)?;
+    let _ = out;
+    Ok(())
+}
+
+/// Idade relativa a partir de milissegundos desde a época (exposta p/ testes).
+pub fn rel_time_for_test(ms: i64) -> String {
+    rel_time_ms(ms)
+}
+
+/// Conversão data/hora com offset explícito (exposta p/ testes).
+pub fn date_time_for_test(ms: i64, offset_secs: i64) -> String {
+    if ms <= 0 {
+        return "data desconhecida".into();
+    }
+    let secs = ms / 1000 + offset_secs;
+    let days = secs.div_euclid(86_400);
+    let tod = secs.rem_euclid(86_400);
+    let (h, mi) = (tod / 3600, (tod % 3600) / 60);
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let mth = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = if mth <= 2 { y + 1 } else { y };
+    format!("{:04}-{:02}-{:02} {:02}:{:02}", y, mth, d, h, mi)
+}
+
+/// Idade relativa a partir de milissegundos desde a época.
+fn rel_time_ms(ms: i64) -> String {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0);
+    let secs = ((now - ms) / 1000).max(0);
+    match secs {
+        0..=59 => "agora".into(),
+        60..=3599 => format!("há {} min", secs / 60),
+        3600..=86_399 => format!("há {} h", secs / 3600),
+        86_400..=2_591_999 => format!("há {} d", secs / 86_400),
+        _ => format!("há {} meses", secs / 2_592_000),
+    }
+}
+
+/// `YYYY-MM-DD HH:MM` local a partir de milissegundos (usa `date +%z`).
+fn date_time_ms(ms: i64) -> String {
+    if ms <= 0 {
+        return "data desconhecida".into();
+    }
+    let offset = std::process::Command::new("date")
+        .arg("+%z")
+        .output()
+        .ok()
+        .and_then(|o| String::from_utf8(o.stdout).ok())
+        .and_then(|s| {
+            let s = s.trim();
+            let sign: i64 = if s.starts_with('-') { -1 } else { 1 };
+            let h: i64 = s.get(1..3)?.parse().ok()?;
+            let m: i64 = s.get(3..5)?.parse().ok()?;
+            Some(sign * (h * 3600 + m * 60))
+        })
+        .unwrap_or(0);
+    let secs = ms / 1000 + offset;
+    let days = secs.div_euclid(86_400);
+    let tod = secs.rem_euclid(86_400);
+    let (h, mi) = (tod / 3600, (tod % 3600) / 60);
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let mth = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = if mth <= 2 { y + 1 } else { y };
+    format!("{:04}-{:02}-{:02} {:02}:{:02}", y, mth, d, h, mi)
 }
 
 /// Roda um subcomando do opencode e devolve stdout.

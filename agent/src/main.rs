@@ -25,6 +25,8 @@ use anyhow::Context;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
 
+use crate::opencode as oc;
+
 /// Estado compartilhado entre os dois sentidos do pipe.
 #[derive(Default)]
 struct State {
@@ -141,15 +143,41 @@ async fn async_main() -> anyhow::Result<()> {
             if let Some((id, session_id, text)) = commands::parse_prompt(&msg) {
                 if let Some(kind) = commands::command_kind(&text) {
                     let cwd = resolve_cwd(&state, &session_id, &msg);
-                    let reply = tokio::task::spawn_blocking(move || match kind {
-                        commands::CommandKind::Usage(days) => report::render_usage(days, &cwd),
-                        commands::CommandKind::Sessions(max) => report::render_sessions(&cwd, max),
-                        commands::CommandKind::Help => report::help_text(),
+                    let sid = session_id.clone();
+                    let (reply, new_mode) = tokio::task::spawn_blocking(move || match kind {
+                        commands::CommandKind::Usage(days) => {
+                            (report::render_usage(days, &cwd), None)
+                        }
+                        commands::CommandKind::Sessions(max) => (
+                            report::render_sessions_marked(&cwd, max, &sid),
+                            None,
+                        ),
+                        commands::CommandKind::Mode(mode) => {
+                            let reply = report::set_mode(&cwd, &sid, &mode);
+                            // confirma o modo no banco local; se mudou, o Zed
+                            // é avisado com current_mode_update logo abaixo
+                            let confirmed = oc::current_mode(&sid).unwrap_or_default();
+                            let changed = if confirmed.is_empty() {
+                                None
+                            } else {
+                                Some(confirmed)
+                            };
+                            (reply, changed)
+                        }
+                        commands::CommandKind::Help => (report::help_text(), None),
                     })
                     .await
-                    .unwrap_or_else(|_| "**Erro interno ao executar comando**".to_string());
+                    .unwrap_or_else(|_| {
+                        ("**Erro interno ao executar comando**".to_string(), None)
+                    });
                     let chunk = acp::agent_message_chunk(&session_id, &reply);
                     write_stdout(&serde_json::to_vec(&chunk)?)?;
+                    if let Some(mode_id) = new_mode {
+                        // sincroniza o dropdown de modos do Zed (o opencode 2.7
+                        // não emite current_mode_update por si só)
+                        let upd = acp::current_mode_update(&session_id, &mode_id);
+                        write_stdout(&serde_json::to_vec(&upd)?)?;
+                    }
                     let done = acp::prompt_end_turn(&id);
                     write_stdout(&serde_json::to_vec(&done)?)?;
                     continue;

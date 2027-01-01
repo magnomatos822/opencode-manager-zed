@@ -7,6 +7,8 @@ pub enum CommandKind {
     Usage(Option<u32>),
     /// `/sessions` — sessões recentes (`/sessions 20`).
     Sessions(u32),
+    /// `/mode` — troca o modo/agent da sessão atual (`/mode plan`, `/mode build`).
+    Mode(String),
     /// `/oc-help` — ajuda.
     Help,
 }
@@ -24,6 +26,11 @@ pub fn internal_commands() -> Vec<serde_json::Value> {
             "name": "sessions",
             "description": "Últimas 10 sessões deste projeto — ex.: /sessions 20",
             "input": { "hint": "quantidade (padrão 10)" }
+        }),
+        serde_json::json!({
+            "name": "mode",
+            "description": "Troca o modo da sessão atual — ex.: /mode plan, /mode build",
+            "input": { "hint": "modo (ex.: plan, build)" }
         }),
         serde_json::json!({
             "name": "oc-help",
@@ -60,6 +67,9 @@ pub fn command_kind(text: &str) -> Option<CommandKind> {
         "/usage" | "/cost" | "/consumo" => Some(CommandKind::Usage(parse_days(parts.next()))),
         "/sessions" | "/sessoes" | "/sessões" => {
             Some(CommandKind::Sessions(parse_count(parts.next())))
+        }
+        "/mode" | "/modo" | "/agent" => {
+            Some(CommandKind::Mode(parts.next().unwrap_or("").to_lowercase()))
         }
         "/oc-help" | "/ajuda" => Some(CommandKind::Help),
         _ => None,
@@ -159,6 +169,25 @@ mod tests {
     }
 
     #[test]
+    fn mode_command() {
+        assert!(matches!(
+            command_kind("/mode plan"),
+            Some(CommandKind::Mode(m)) if m == "plan"
+        ));
+        assert!(matches!(
+            command_kind("/modo build"),
+            Some(CommandKind::Mode(m)) if m == "build"
+        ));
+        // sem argumento: o handler mostra os modos disponíveis
+        assert!(matches!(command_kind("/mode"), Some(CommandKind::Mode(m)) if m.is_empty()));
+        // desconhecido vira erro amigável no handler (não Some de outro tipo)
+        assert!(matches!(
+            command_kind("/mode xyz"),
+            Some(CommandKind::Mode(m)) if m == "xyz"
+        ));
+    }
+
+    #[test]
     fn usage_arguments() {
         assert!(matches!(command_kind("/usage"), Some(CommandKind::Usage(Some(7)))));
         assert!(matches!(command_kind("/usage 30"), Some(CommandKind::Usage(Some(30)))));
@@ -184,7 +213,7 @@ mod tests {
     #[test]
     fn internal_commands_are_well_formed() {
         let cmds = internal_commands();
-        assert_eq!(cmds.len(), 3);
+        assert_eq!(cmds.len(), 4);
         for c in &cmds {
             assert!(c.get("name").and_then(|n| n.as_str()).unwrap_or("").starts_with(|c: char| c.is_ascii_alphanumeric()));
             assert!(c.get("description").and_then(|d| d.as_str()).is_some_and(|d| !d.is_empty()));

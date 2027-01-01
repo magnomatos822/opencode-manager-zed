@@ -54,7 +54,9 @@ pub fn render_usage(days: Option<u32>, cwd: &std::path::Path) -> String {
     out
 }
 
-pub fn render_sessions(cwd: &std::path::Path, max: u32) -> String {
+/// Versão com a thread atual marcada: o id da sessão ACP em uso é o mesmo
+/// id que o OpenCode lista em `session list`, então dá para destacar.
+pub fn render_sessions_marked(cwd: &std::path::Path, max: u32, current_id: &str) -> String {
     match opencode::fetch_sessions(cwd, max) {
         Ok(sessions) if sessions.is_empty() => {
             "_Nenhuma sessão registrada neste projeto._".to_string()
@@ -62,11 +64,13 @@ pub fn render_sessions(cwd: &std::path::Path, max: u32) -> String {
         Ok(sessions) => {
             let mut out = String::from("## 🗂️ Sessões recentes\n\n");
             for s in &sessions {
+                let is_current = !current_id.is_empty() && s.id == current_id;
                 out.push_str(&format!(
-                    "- **{}** — `{}` · {}\n",
+                    "- **{}** — `{}` · {}{}\n",
                     session_title(s),
                     s.id,
-                    rel_time(s.updated_ms)
+                    rel_time(s.updated_ms),
+                    if is_current { " ← **atual**" } else { "" }
                 ));
             }
             out
@@ -80,11 +84,70 @@ pub fn help_text() -> String {
 
 - `/usage` — consumo dos últimos 7 dias (tokens, custo, por modelo)
 - `/usage hoje` — só hoje · `/usage 30` — últimos 30 dias · `/usage all` — tudo
-- `/sessions` — sessões recentes deste projeto
+- `/sessions` — sessões recentes deste projeto (a thread atual aparece marcada)
+- `/mode plan` — troca o modo da sessão atual · `/mode build` — volta ao modo normal
+  - `/mode` sem argumento mostra os modos disponíveis
 - `/oc-help` — esta ajuda
 
 Os comandos também aparecem no menu "/" do editor. Qualquer outra mensagem é enviada normalmente ao OpenCode."#
         .to_string()
+}
+
+/// Resposta do `/mode` sem argumento: modos disponíveis e o corrente.
+pub fn render_modes(cwd: &std::path::Path, session_id: &str) -> String {
+    let mut out = String::from("## 🔀 Modos disponíveis\n\n");
+    let listed = match opencode::fetch_agents(cwd) {
+        Ok(agents) if !agents.is_empty() => {
+            for a in &agents {
+                out.push_str(&format!("- `/mode {}`\n", a));
+            }
+            true
+        }
+        _ => false,
+    };
+    if !listed {
+        out.push_str("- `/mode build`\n- `/mode plan`\n");
+    }
+    match opencode::current_mode(session_id) {
+        Ok(cur) if !cur.is_empty() => {
+            out.push_str(&format!("\nModo atual: **{}**\n", cur));
+        }
+        _ => {}
+    }
+    out
+}
+
+/// Resposta do `/mode <modo>`: troca o modo da sessão atual.
+/// Devolve a mensagem para o usuário (erro amigável quando não der).
+pub fn set_mode(cwd: &std::path::Path, session_id: &str, mode: &str) -> String {
+    if mode.is_empty() {
+        return render_modes(cwd, session_id);
+    }
+    // valida contra os agents primários do projeto (quando conhecidos)
+    if let Ok(agents) = opencode::fetch_agents(cwd) {
+        if !agents.is_empty() && !agents.iter().any(|a| a.eq_ignore_ascii_case(mode)) {
+            return format!(
+                "**Modo `{}` não existe neste projeto.** Disponíveis: {}\n\nDica: `/mode` sem argumento lista os modos.",
+                mode,
+                agents.join(", ")
+            );
+        }
+    }
+    match opencode::set_mode(session_id, mode, cwd) {
+        Ok(confirmed) => {
+            let mut out = format!("✅ Modo alterado para **{}**.\n", confirmed);
+            if confirmed == "plan" {
+                out.push_str("\n_No modo plan o agente só explora e planeja — nada é editado. Use `/mode build` para voltar._\n");
+            } else if confirmed == "build" {
+                out.push_str("\n_De volta ao modo build: o agente pode editar e executar normalmente._\n");
+            }
+            out
+        }
+        Err(e) => format!(
+            "**Não consegui trocar o modo:** {}\n\nDica: verifique se o nome está certo (`/mode` lista os disponíveis).",
+            e
+        ),
+    }
 }
 
 /// Card de resumo exibido quando uma thread nova é aberta no Zed.

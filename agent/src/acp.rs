@@ -46,3 +46,19 @@ pub fn prompt_end_turn(id: &serde_json::Value) -> serde_json::Value {
         "result": { "stopReason": "end_turn" }
     })
 }
+
+/// Notificação `session/update` informando o modo corrente da sessão
+/// (spec ACP: variante `current_mode_update`; o Zed sincroniza o dropdown de modos).
+pub fn current_mode_update(session_id: &str, mode_id: &str) -> serde_json::Value {
+    serde_json::json!({
+        "jsonrpc": "2.0",
+        "method": "session/update",
+        "params": {
+            "sessionId": session_id,
+            "update": {
+                "sessionUpdate": "current_mode_update",
+                "currentModeId": mode_id
+            }
+        }
+    })
+}

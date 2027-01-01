@@ -36,14 +36,23 @@ Os comandos aparecem no **menu "/"** do editor do painel de agente (anunciados v
 | `/usage hoje` | Consumo de hoje |
 | `/usage 30` | Consumo dos últimos 30 dias |
 | `/usage all` | Consumo de todo o histórico |
-| `/sessions` | Últimas 10 sessões do projeto atual |
+| `/sessions` | Últimas 10 sessões do projeto atual (a thread em uso aparece marcada) |
 | `/sessions 20` | Últimas 20 sessões |
+| `/mode` | Lista os modos disponíveis (build, plan, agentes do projeto) e o atual |
+| `/mode plan` | Troca o modo da sessão atual (sem gastar tokens) |
+| `/mode build` | Volta ao modo build |
 | `/oc-help` | Ajuda dos comandos |
 
 Os números do `/usage` e do card de boas-vindas são **do projeto aberto no editor**
 (o proxy consulta o CLI com `--project="."` a partir do diretório da thread), não do
 total global da máquina. O relatório inclui uma linha de **atividade diária** com
 mini-barras de steps por dia, dias ativos e sequência (streak).
+
+O `/mode` troca o **agente primário** da sessão (build, plan e agentes customizados
+do projeto) pelo serviço local do OpenCode — o mesmo mecanismo do dropdown de modos
+do painel do Zed; a troca aparece na hora no editor. Para retomar sessões antigas,
+use a **Threads Sidebar** (`ctrl+alt+j`) e o **Thread History** (ícone de relógio ou
+`ctrl+g`) do Zed.
 
 Ao abrir uma **thread nova**, o painel mostra um card de resumo com o consumo dos
 últimos 7 dias do projeto (também sem gastar tokens).
@@ -62,7 +71,7 @@ Qualquer outra mensagem é repassada normalmente ao OpenCode.
         ├── acp.rs        # helpers de mensagens ACP v1
         ├── commands.rs   # reconhecimento dos comandos internos
         ├── discover.rs   # localização do binário opencode
-        ├── opencode.rs   # chamadas ao CLI (stats/session) + parsing
+        ├── opencode.rs   # chamadas ao CLI/serviço (stats, sessões, modos)
         ├── report.rs     # relatórios em Markdown
         └── tokens.rs     # formatação de números
 ```
